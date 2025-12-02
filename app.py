@@ -1,84 +1,67 @@
-from flask import Flask, render_template, request, send_file, after_this_request
-import yt_dlp
 import os
-import time
-import random
+from flask import Flask, render_template_string, request, send_file
+import yt_dlp
 
 app = Flask(__name__)
 
-DOWNLOAD_FOLDER = 'downloads'
-if not os.path.exists(DOWNLOAD_FOLDER):
-    os.makedirs(DOWNLOAD_FOLDER)
+# --- HTML BÁSICO PARA LA INTERFAZ ---
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Descargador YouTube</title>
+    <style>
+        body { font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; background-color: #f0f0f0; }
+        .container { background: white; padding: 2rem; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); text-align: center; }
+        input { padding: 10px; width: 80%; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 5px; }
+        button { padding: 10px 20px; background-color: #ff0000; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        button:hover { background-color: #cc0000; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Descargador de Videos</h2>
+        <form action="/descargar" method="post">
+            <input type="text" name="url" placeholder="Pega el link de YouTube aquí" required>
+            <br>
+            <button type="submit">Descargar Video</button>
+        </form>
+    </div>
+</body>
+</html>
+"""
 
 @app.route('/')
-def index():
-    return render_template('index.html')
+def home():
+    return render_template_string(HTML_TEMPLATE)
 
 @app.route('/descargar', methods=['POST'])
-def descargar_audio():
-    url = request.form.get('url')
-    if not url: return "Falta la URL", 400
-
-    # 1. LEER SECRETOS DE LA NUBE (Render)
-    # Si estamos en tu PC y no configuramos esto, usará valores vacíos
-    cookies_content = os.environ.get('YOUTUBE_COOKIES')
-    proxy_url = os.environ.get('YOUTUBE_PROXY') 
-
-    print(f"Procesando: {url}")
-
-    # 2. GESTIÓN DE COOKIES TEMPORALES
-    # Creamos un archivo de cookies "de usar y tirar" para esta descarga
-    temp_cookie_file = f"temp_cookies_{random.randint(1000,9999)}.txt"
+def descargar():
+    url = request.form['url']
     
-    # Si Render nos dio las cookies, las escribimos en el archivo
-    if cookies_content:
-        with open(temp_cookie_file, 'w') as f:
-            f.write(cookies_content)
-
-    # 3. CONFIGURACIÓN DE YT-DLP
+    # --- AQUÍ ESTÁ LA MODIFICACIÓN CLAVE ---
     ydl_opts = {
-        'format': 'bestaudio/best',
-        'outtmpl': f'{DOWNLOAD_FOLDER}/%(title)s.%(ext)s',
-        'postprocessors': [{
-            'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'mp3',
-            'preferredquality': '192',
-        }],
-        'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'format': 'best',  # Mejor calidad disponible (video + audio)
+        'outtmpl': '%(title)s.%(ext)s',  # Plantilla de nombre
+        'cookiefile': 'cookies.txt',     # <--- ESTO SOLUCIONA EL BLOQUEO
+        'noplaylist': True,              # Evita descargar listas enteras por error
+        'quiet': True,                   # Menos ruido en los logs
     }
 
-    # Inyectamos Proxy y Cookies si existen
-    if proxy_url:
-        print("🌍 Usando Proxy configurado en el servidor")
-        ydl_opts['proxy'] = proxy_url
-    
-    if cookies_content:
-        ydl_opts['cookiefile'] = temp_cookie_file
-
     try:
+        # Descargar el video
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
             filename = ydl.prepare_filename(info)
-            final_filename = filename.rsplit('.', 1)[0] + '.mp3'
-            
-            time.sleep(1)
+        
+        # Enviar el archivo al usuario
+        return send_file(filename, as_attachment=True)
 
-            # Limpieza: Borramos el MP3 y el archivo de cookies temporal
-            @after_this_request
-            def remove_files(response):
-                try:
-                    if os.path.exists(final_filename): os.remove(final_filename)
-                    if os.path.exists(temp_cookie_file): os.remove(temp_cookie_file)
-                except Exception as e:
-                    print(f"Error limpieza: {e}")
-                return response
-
-            return send_file(final_filename, as_attachment=True)
-            
     except Exception as e:
-        # Si falla, aseguramos borrar la cookie temporal
-        if os.path.exists(temp_cookie_file): os.remove(temp_cookie_file)
-        return f"Error: {str(e)}", 500
+        return f"Ocurrió un error: {str(e)}"
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    # Esto es para probar en local, en Render se usa Gunicorn
+    app.run(host='0.0.0.0', port=10000)
